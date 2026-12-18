@@ -9,6 +9,8 @@
 
 **[Live demo](https://cloud-resource-manager-n2f4.onrender.com) · [API docs (Swagger)](https://cloud-resource-manager-n2f4.onrender.com/docs) · [Live pricing rates](https://cloud-resource-manager-n2f4.onrender.com/cost/rates)**
 
+![Demo: JWT auth, creating resources, live dashboard update](docs/demo.gif)
+
 ---
 
 ## What problem it solves
@@ -171,50 +173,25 @@ uvicorn app.main:app --reload
 
 ## Populating test data
 
-The dashboard is empty on a clean install. Run these curl commands to create a realistic dataset:
+The dashboard is empty on a clean install. Two ways to fill it:
+
+- **Automatic:** set `SEED_DEMO_DATA=true`. On startup, if the database is empty, 7 demo resources, their audit events and 3 budgets are created (backdated over 12 days so the forecast has a trend). This is how the live demo stays populated on a host with an ephemeral disk.
+- **Manual:** run the seed script against a running instance. It logs in with the master credentials and creates resources through the API.
 
 ```bash
-BASE=https://cloud-resource-manager-n2f4.onrender.com
-# For local: BASE=http://localhost:8000
-
-# 1. Provision resources across teams and types
-curl -s -X POST "$BASE/resources/" -H "Content-Type: application/json" -d \
-  '{"name":"prod-api-vm","type":"vm","owner":"alice@example.com","region":"us-east-1","ttl_hours":720,"policy_tags":{"env":"prod","cost-centre":"eng-platform"}}' | python3 -m json.tool
-
-curl -s -X POST "$BASE/resources/" -H "Content-Type: application/json" -d \
-  '{"name":"ml-training-db","type":"database","owner":"bob@example.com","region":"eu-west-2","ttl_hours":48,"policy_tags":{"env":"staging","cost-centre":"data-science"}}' | python3 -m json.tool
-
-curl -s -X POST "$BASE/resources/" -H "Content-Type: application/json" -d \
-  '{"name":"log-archive-bucket","type":"bucket","owner":"carol@example.com","region":"ap-southeast-1","policy_tags":{"env":"prod","cost-centre":"finops"}}' | python3 -m json.tool
-
-curl -s -X POST "$BASE/resources/" -H "Content-Type: application/json" -d \
-  '{"name":"resize-function","type":"function","owner":"dave@example.com","region":"us-east-1","ttl_hours":2,"policy_tags":{"env":"dev","cost-centre":"ml-infra"}}' | python3 -m json.tool
-
-curl -s -X POST "$BASE/resources/" -H "Content-Type: application/json" -d \
-  '{"name":"staging-db","type":"database","owner":"alice@example.com","region":"us-east-1","policy_tags":{"env":"staging","cost-centre":"eng-platform"}}' | python3 -m json.tool
-
-# 2. Set budgets per cost-centre
-curl -s -X POST "$BASE/cost/budgets?cost_centre=eng-platform&monthly_limit=500&alert_threshold=0.8"
-curl -s -X POST "$BASE/cost/budgets?cost_centre=data-science&monthly_limit=1000&alert_threshold=0.75"
-curl -s -X POST "$BASE/cost/budgets?cost_centre=finops&monthly_limit=200&alert_threshold=0.9"
-
-# 3. Stop one resource to show lifecycle transitions in the audit log
-# Replace <id> with an actual resource id from step 1 output
-# curl -s -X PATCH "$BASE/resources/<id>/policy" -H "Content-Type: application/json" -d '{"status":"stopped"}'
+./scripts/seed_demo.sh                    # http://localhost:8000
+./scripts/seed_demo.sh https://your-host  # another instance
 ```
-
-Then refresh `/dashboard/ui` — the charts and audit feed will populate.
 
 ---
 
 ## Running tests
 
 ```bash
-pip install pytest httpx
-pytest tests/ -v
+docker compose run --rm --user root -v "$(pwd)/tests:/app/tests" api pytest tests/ -v
 ```
 
-The test suite uses a separate `test_resources.db` file; it drops and recreates tables before each test so runs are fully isolated.
+Or locally in a virtualenv: `pip install -r requirements.txt && pytest tests/ -v`. The suite uses a separate `test_resources.db` and recreates tables before each test.
 
 ---
 
@@ -246,7 +223,9 @@ Results are written to `results/load_test_stats.csv` and `results/load_test_fail
 | Variable | Default | Description |
 |---|---|---|
 | `DATABASE_URL` | `sqlite:///./resources.db` | SQLite (default) or Postgres connection string |
-| `MASTER_API_KEY` | `dev-master-key-change-me-please` | Bootstrap key — change this in production |
+| `JWT_SECRET_KEY` | `dev-secret-change-me-in-production` | Signs JWTs — set a long random value in production |
+| `MASTER_CLIENT_ID` / `MASTER_CLIENT_SECRET` | `admin` / `dev-master-secret-change-me` | Bootstrap credentials for `/auth/token` — change in production |
+| `SEED_DEMO_DATA` | `false` | Load demo data on startup when the database is empty |
 | `ALERT_WEBHOOK_URL` | _(unset)_ | Slack / Teams / Discord webhook for budget alerts |
 
 Copy `.env.example` to `.env` and edit before running locally.
@@ -278,7 +257,9 @@ I designed and implemented the full backend: resource lifecycle state machine, T
 - **Management plane only** — does not provision real cloud infrastructure; extend with provider SDKs (Boto3, Azure SDK) to add that layer.
 - **SQLite concurrency** — SQLite has write-lock contention under high concurrency; use Postgres in production.
 - **APScheduler reliability** — TTL enforcement is tied to API uptime; a managed scheduler is more robust.
-- **No RBAC** — the API key system has no role or scope concept; all valid keys have full access.
+- **No RBAC** — any valid JWT has full write access; there are no roles or scopes.
+- **Open registration** — `POST /auth/register` is unauthenticated, so anyone can obtain a token. Gate it behind the master credentials before real use.
+- **Ephemeral demo data** — the free-tier host has no persistent disk, so the live demo re-seeds itself on every restart (`SEED_DEMO_DATA`).
 - **Forecasting accuracy** — linear regression works well for steady-state usage but underestimates cost spikes.
 
 ---
