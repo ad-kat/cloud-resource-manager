@@ -19,6 +19,9 @@ async def lifespan(app: FastAPI):
     init_db()
     logger.info("Database ready.")
 
+    from app.seed import seed_demo_data
+    seed_demo_data()
+
     # start the background policy enforcement engine
     from app.scheduler import start_scheduler
     scheduler = start_scheduler()
