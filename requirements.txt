@@ -6,6 +6,7 @@ sqlalchemy==2.0.30
 apscheduler==3.10.4
 numpy==1.26.4
 prometheus-fastapi-instrumentator
+python-jose[cryptography]==3.3.0
 
 # dev / test
 pytest==8.2.0

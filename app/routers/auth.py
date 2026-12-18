@@ -1,11 +1,13 @@
 """
-auth.py — API key management
+auth.py — JWT-based authentication
 
-Yes, we're rolling our own auth. No, it's not OAuth2 with PKCE and
-a dance routine. It's API keys. Finance teams use curl. This is fine.
+Flow:
+  1. POST /auth/register  → create a named service account (name + secret)
+  2. POST /auth/token     → exchange credentials for a signed JWT (expires in 1 h)
+  3. All protected routes → pass the token as  Authorization: Bearer <token>
 
-Keys are stored hashed in the db so if someone dumps the table they
-still can't use your keys. Tiny win but still a win.
+Tokens are signed with HS256 using JWT_SECRET_KEY from the environment.
+The secret is never stored; only credentials (hashed) live in the database.
 """
 
 import hashlib
@@ -13,9 +15,11 @@ import logging
 import os
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jose import JWTError, jwt
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -24,104 +28,144 @@ from app.database import get_db
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-# fallback master key from env — useful for bootstrapping and tests
-# in prod you'd rotate this and never commit it. you know the drill.
-MASTER_KEY = os.getenv("MASTER_API_KEY", "dev-master-key-change-me-please")
+# ── Config ──────────────────────────────────────────────────────────────────
+
+SECRET_KEY = os.getenv("JWT_SECRET_KEY", "dev-secret-change-me-in-production")
+ALGORITHM  = "HS256"
+TOKEN_TTL  = timedelta(hours=1)
+
+# master credential for bootstrap / admin — bypasses the DB lookup
+# set MASTER_CLIENT_ID + MASTER_CLIENT_SECRET in production
+MASTER_CLIENT_ID     = os.getenv("MASTER_CLIENT_ID",     "admin")
+MASTER_CLIENT_SECRET = os.getenv("MASTER_CLIENT_SECRET", "dev-master-secret-change-me")
+
+_bearer = HTTPBearer()
 
 
-def _hash_key(raw: str) -> str:
-    # sha256 is fine for api keys — they're random enough that rainbow
-    # tables are useless. bcrypt would be overkill here.
+# ── Helpers ──────────────────────────────────────────────────────────────────
+
+def _hash(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def verify_api_key(x_api_key: str = Header(..., description="Your API key")):
+def _issue_token(client_id: str, name: str) -> str:
+    now     = datetime.now(timezone.utc)
+    payload = {
+        "sub": client_id,
+        "name": name,
+        "iat": now,
+        "exp": now + TOKEN_TTL,
+    }
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+
+
+# ── FastAPI dependency — use this on any protected route ─────────────────────
+
+def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(_bearer)) -> dict:
     """
-    FastAPI dependency — slap this on any endpoint you want protected.
-    Usage: def my_endpoint(db: Session = Depends(get_db), _=Depends(verify_api_key))
-
-    Returns nothing useful, raises 401 if the key is bad.
-    That's the whole job.
+    Verify the Bearer token and return the decoded payload.
+    Usage: def my_route(..., user=Depends(get_current_user))
     """
-    if not x_api_key:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing X-API-Key header. Did you forget something?",
-        )
+    exc = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or expired token.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = jwt.decode(credentials.credentials, SECRET_KEY, algorithms=[ALGORITHM])
+    except JWTError:
+        raise exc
 
-    # master key check — bypasses db lookup, useful for admin ops
-    if x_api_key == MASTER_KEY:
-        return {"key_id": "master", "name": "master"}
+    if payload.get("sub") is None:
+        raise exc
 
-    # otherwise look it up in the db
-    # we hash before lookup so the raw key never touches the db
-    hashed = _hash_key(x_api_key)
+    return payload
 
-    # we don't have access to db here directly (it's a dependency param),
-    # so we do a quick engine-level lookup. a bit ugly but works fine.
+
+# ── Endpoints ─────────────────────────────────────────────────────────────────
+
+@router.post(
+    "/register",
+    status_code=201,
+    summary="Create a service account (client_id + client_secret)",
+)
+def register(name: str, db: Session = Depends(get_db)):
+    """
+    Creates a named service account.
+    Returns a client_id and client_secret — save the secret now, it is never shown again.
+    """
+    client_id     = f"sa_{uuid.uuid4().hex[:12]}"
+    client_secret = secrets.token_urlsafe(40)
+    secret_hash   = _hash(client_secret)
+    now           = datetime.now(timezone.utc)
+
+    db.execute(
+        text("""
+            INSERT INTO service_accounts (id, name, secret_hash, is_active, created_at)
+            VALUES (:id, :name, :hash, true, :now)
+        """),
+        {"id": client_id, "name": name, "hash": secret_hash, "now": now},
+    )
+    db.commit()
+    logger.info("Registered service account '%s' (id=%s)", name, client_id)
+
+    return {
+        "client_id":     client_id,
+        "client_secret": client_secret,
+        "warning":       "Save client_secret now — it is never stored in plain text.",
+    }
+
+
+@router.post("/token", summary="Exchange credentials for a JWT")
+def issue_token(client_id: str, client_secret: str, db: Session = Depends(get_db)):
+    """
+    Returns a signed JWT valid for 1 hour.
+    Pass it on subsequent requests as:  Authorization: Bearer <token>
+    """
+    # master credential bypass (useful for bootstrapping and local dev)
+    if client_id == MASTER_CLIENT_ID and client_secret == MASTER_CLIENT_SECRET:
+        token = _issue_token(client_id, "master")
+        return {"access_token": token, "token_type": "bearer", "expires_in": int(TOKEN_TTL.total_seconds())}
+
+    secret_hash = _hash(client_secret)
     from app.database import engine
     with engine.connect() as conn:
         row = conn.execute(
-            text("SELECT * FROM api_keys WHERE key_hash = :h AND is_active = true"),
-            {"h": hashed}
+            text("SELECT * FROM service_accounts WHERE id = :id AND secret_hash = :h AND is_active = true"),
+            {"id": client_id, "h": secret_hash},
         ).fetchone()
 
     if row is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or revoked API key.",
+            detail="Invalid client_id or client_secret.",
         )
 
-    return dict(row._mapping)
+    token = _issue_token(client_id, dict(row._mapping)["name"])
+    return {"access_token": token, "token_type": "bearer", "expires_in": int(TOKEN_TTL.total_seconds())}
 
 
-@router.post("/keys", status_code=201, summary="Generate a new API key")
-def create_api_key(name: str, db: Session = Depends(get_db)):
-    """
-    Creates a new API key. Returns the raw key ONCE — we don't store it,
-    only the hash. So copy it now or forever hold your peace.
-    """
-    raw_key   = f"crm_{secrets.token_urlsafe(32)}"
-    key_hash  = _hash_key(raw_key)
-    key_id    = str(uuid.uuid4())
-    now       = datetime.now(timezone.utc)
-
-    db.execute(
-        text("""
-            INSERT INTO api_keys (id, name, key_hash, is_active, created_at)
-            VALUES (:id, :name, :hash, true, :now)
-        """),
-        {"id": key_id, "name": name, "hash": key_hash, "now": now}
-    )
-    db.commit()
-
-    logger.info("Created API key '%s' (id=%s)", name, key_id)
-
-    return {
-        "key_id":  key_id,
-        "name":    name,
-        "api_key": raw_key,   # only time this is ever shown — store it somewhere safe
-        "warning": "This is the only time the raw key is shown. Save it.",
-    }
+@router.get("/token/verify", summary="Verify a JWT and return its claims")
+def verify_token(user: dict = Depends(get_current_user)):
+    """Useful for health-checking a token without hitting a business endpoint."""
+    return {"valid": True, "claims": user}
 
 
-@router.get("/keys", summary="List API keys (names only, no raw keys obviously)")
-def list_api_keys(db: Session = Depends(get_db)):
+@router.get("/accounts", summary="List service accounts (names only)")
+def list_accounts(db: Session = Depends(get_db)):
     rows = db.execute(
-        text("SELECT id, name, is_active, created_at FROM api_keys ORDER BY created_at DESC")
+        text("SELECT id, name, is_active, created_at FROM service_accounts ORDER BY created_at DESC")
     ).fetchall()
-    return {"keys": [dict(r._mapping) for r in rows]}
+    return {"accounts": [dict(r._mapping) for r in rows]}
 
 
-@router.delete("/keys/{key_id}", summary="Revoke an API key")
-def revoke_api_key(key_id: str, db: Session = Depends(get_db)):
+@router.delete("/accounts/{client_id}", summary="Revoke a service account")
+def revoke_account(client_id: str, db: Session = Depends(get_db)):
     result = db.execute(
-        text("UPDATE api_keys SET is_active = false WHERE id = :id"),
-        {"id": key_id}
+        text("UPDATE service_accounts SET is_active = false WHERE id = :id"),
+        {"id": client_id},
     )
     db.commit()
-
     if result.rowcount == 0:
-        raise HTTPException(status_code=404, detail=f"Key '{key_id}' not found.")
-
-    return {"message": f"Key '{key_id}' revoked.", "key_id": key_id}
+        raise HTTPException(status_code=404, detail=f"Account '{client_id}' not found.")
+    return {"message": f"Account '{client_id}' revoked.", "client_id": client_id}

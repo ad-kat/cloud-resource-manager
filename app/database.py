@@ -71,13 +71,13 @@ def init_db() -> None:
             )
         """))
 
-        # api keys — we store hashes only, never the raw key
-        # is_active lets us revoke without deleting (audit trail and all that)
+        # service accounts — credentials for JWT issuance
+        # secret_hash only; raw secret shown once at registration, never stored
         conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS api_keys (
+            CREATE TABLE IF NOT EXISTS service_accounts (
                 id          TEXT        PRIMARY KEY,
                 name        TEXT        NOT NULL,
-                key_hash    TEXT        NOT NULL UNIQUE,
+                secret_hash TEXT        NOT NULL UNIQUE,
                 is_active   BOOLEAN     NOT NULL DEFAULT true,
                 created_at  TIMESTAMPTZ NOT NULL
             )

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 from app.database import get_db
+from app.routers.auth import get_current_user
 from app.pricing import get_rate
 from app.models import (
     MessageResponse,
@@ -66,7 +67,7 @@ def _record_event(resource_id: str, action: str, actor: str, db: Session, detail
 
 
 @router.post("/", response_model=ResourceResponse, status_code=status.HTTP_201_CREATED)
-def provision_resource(body: ResourceCreate, db: Session = Depends(get_db)):
+def provision_resource(body: ResourceCreate, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     missing = REQUIRED_TAGS - body.policy_tags.keys()
     if missing:
         raise HTTPException(
@@ -104,7 +105,7 @@ def provision_resource(body: ResourceCreate, db: Session = Depends(get_db)):
     )
     db.commit()
 
-    _record_event(resource_id, "provisioned", body.owner, db)
+    _record_event(resource_id, "provisioned", user.get("name", body.owner), db)
     logger.info("Provisioned %s (type=%s owner=%s rate=$%.6f/hr)", resource_id, body.type, body.owner, rate)
     return ResourceResponse(**_get_or_404(resource_id, db))
 
@@ -159,7 +160,7 @@ def get_resource(resource_id: str, db: Session = Depends(get_db)):
 
 
 @router.patch("/{resource_id}/policy", response_model=ResourceResponse)
-def update_policy(resource_id: str, body: PolicyUpdate, db: Session = Depends(get_db)):
+def update_policy(resource_id: str, body: PolicyUpdate, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     current = _get_or_404(resource_id, db)
 
     if current["status"] == ResourceStatus.DEPROVISIONED.value:
@@ -183,12 +184,12 @@ def update_policy(resource_id: str, body: PolicyUpdate, db: Session = Depends(ge
     )
     db.commit()
 
-    _record_event(resource_id, "policy_updated", "api", db, f"status={new_status}")
+    _record_event(resource_id, "policy_updated", user.get("name", "api"), db, f"status={new_status}")
     return ResourceResponse(**_get_or_404(resource_id, db))
 
 
 @router.delete("/{resource_id}", response_model=MessageResponse)
-def deprovision_resource(resource_id: str, db: Session = Depends(get_db)):
+def deprovision_resource(resource_id: str, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     current = _get_or_404(resource_id, db)
 
     if current["status"] == ResourceStatus.DEPROVISIONED.value:

@@ -258,20 +258,21 @@ def get_current_rates():
 <style>
 :root{{--c-canvas:251 247 239;--c-panel:255 252 245;--c-panel2:243 235 220;--c-line:215 205 189;--c-ink:40 27 53;--c-mute:102 91 108;--c-violet:91 60 136;--c-plum:61 40 84;--c-gold:140 101 25;--c-teal:39 109 106;}}
 *{{box-sizing:border-box;margin:0;padding:0}}
-body{{font-family:system-ui,sans-serif;background:rgb(var(--c-canvas));color:rgb(var(--c-ink));padding:2rem}}
+body{{font-family:system-ui,sans-serif;background:rgb(var(--c-canvas));color:rgb(var(--c-ink));min-height:100vh;display:flex;justify-content:center;padding:2.5rem 1.5rem}}
+.page{{width:100%;max-width:680px}}
 h1{{font-size:1.4rem;font-weight:700;color:rgb(var(--c-plum));margin-bottom:.2rem}}
 .sub{{color:rgb(var(--c-mute));font-size:.85rem;margin-bottom:2rem}}
 h2{{font-size:.72rem;color:rgb(var(--c-mute));text-transform:uppercase;letter-spacing:.08em;margin-bottom:.75rem}}
-.card{{background:rgb(var(--c-panel));border-radius:10px;padding:1.25rem;border:1px solid rgb(var(--c-line));margin-bottom:1.5rem;max-width:600px}}
-table{{width:100%;border-collapse:collapse;background:rgb(var(--c-panel));border-radius:10px;overflow:hidden;border:1px solid rgb(var(--c-line));max-width:600px;margin-bottom:1.5rem}}
-th{{background:rgb(var(--c-panel2));padding:.6rem 1rem;text-align:left;font-size:.72rem;color:rgb(var(--c-mute));text-transform:uppercase}}
-td{{padding:.55rem 1rem;border-top:1px solid rgb(var(--c-line));font-size:.85rem}}
+table{{width:100%;border-collapse:collapse;background:rgb(var(--c-panel));border-radius:10px;overflow:hidden;border:1px solid rgb(var(--c-line));margin-bottom:1.75rem}}
+th{{background:rgb(var(--c-panel2));padding:.6rem 1rem;text-align:left;font-size:.72rem;color:rgb(var(--c-mute));text-transform:uppercase;letter-spacing:.05em}}
+td{{padding:.6rem 1rem;border-top:1px solid rgb(var(--c-line));font-size:.875rem}}
 tr:hover td{{background:rgb(var(--c-panel2))}}
 .pill{{display:inline-block;padding:.15rem .6rem;border-radius:20px;font-size:.75rem;font-weight:600;background:rgb(var(--c-panel2));color:rgb(var(--c-teal));border:1px solid rgb(var(--c-line))}}
 a{{color:rgb(var(--c-violet));text-decoration:none}}a:hover{{text-decoration:underline}}
 </style>
 </head>
 <body>
+<div class="page">
 <h1>&#128176; Pricing Rates</h1>
 <div class="sub">Azure Retail Pricing API &nbsp;[CACHED: <span class="pill">{cache_label}</span>]&nbsp; (refreshed every 6 hours) &nbsp;&bull;&nbsp; <a href="/">&#8592; Home</a></div>
 
@@ -286,6 +287,7 @@ a{{color:rgb(var(--c-violet));text-decoration:none}}a:hover{{text-decoration:und
   <thead><tr><th>Resource Type</th><th>Hourly</th></tr></thead>
   <tbody>{fallback_rows}</tbody>
 </table>
+</div>
 </body>
 </html>"""
     return HTMLResponse(content=html)
